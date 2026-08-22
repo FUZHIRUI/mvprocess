@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -7,6 +8,8 @@ from pathlib import Path
 
 from .range_validation import validate_clip_range
 from .time_utils import format_seconds_arg
+
+logger = logging.getLogger(__name__)
 
 
 class ConversionError(RuntimeError):
@@ -25,6 +28,7 @@ class ConversionRequest:
     duration_seconds: float
     total_duration_seconds: float
     cover_path: Path | None = None
+    metadata: dict | None = None
 
     @property
     def end_seconds(self) -> float:
@@ -100,10 +104,20 @@ def build_ffmpeg_command(ffmpeg_path: str | Path, request: ConversionRequest) ->
             ]
         )
 
+    metadata_args: list[str] = []
+    if request.metadata:
+        for key in ("title", "artist", "album", "date"):
+            value = request.metadata.get(key)
+            if value:
+                metadata_args.extend(["-metadata", f"{key}={value}"])
+
     command.extend(
         [
             "-id3v2_version",
             "3",
+            "-write_id3v1",
+            "1",
+            *metadata_args,
             "-progress",
             "pipe:1",
             "-nostats",

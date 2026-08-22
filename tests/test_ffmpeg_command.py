@@ -59,6 +59,46 @@ def test_build_command_with_cover_attaches_picture() -> None:
     assert "comment=Cover (front)" in command
 
 
+def test_build_command_with_metadata_adds_id3_tags() -> None:
+    request = ConversionRequest(
+        input_path=Path("video.mkv"),
+        output_path=Path("song.mp3"),
+        start_seconds=0,
+        duration_seconds=60,
+        total_duration_seconds=60,
+        metadata={"title": "歌名", "artist": "歌手", "album": "专辑", "date": "2002"},
+    )
+
+    command = build_ffmpeg_command("ffmpeg", request)
+
+    # 所有 -metadata 必须在输出文件之前，否则 FFmpeg 会忽略
+    output_index = command.index("song.mp3")
+    metadata_index = command.index("-metadata")
+    assert metadata_index < output_index
+    assert ["-metadata", "title=歌名"] == command[metadata_index : metadata_index + 2]
+    assert "artist=歌手" in command
+    assert "album=专辑" in command
+    assert "date=2002" in command
+    assert "-write_id3v1" in command
+
+
+def test_build_command_skips_empty_metadata_values() -> None:
+    request = ConversionRequest(
+        input_path=Path("video.mkv"),
+        output_path=Path("song.mp3"),
+        start_seconds=0,
+        duration_seconds=60,
+        total_duration_seconds=60,
+        metadata={"title": "", "artist": "歌手", "album": "", "date": ""},
+    )
+
+    command = build_ffmpeg_command("ffmpeg", request)
+
+    assert command.count("-metadata") == 1
+    assert "artist=歌手" in command
+    assert "title=" not in command
+
+
 def test_progress_seconds_from_line() -> None:
     assert progress_seconds_from_line("out_time_ms=2500000") == 2.5
     assert progress_seconds_from_line("out_time=00:00:03.750000") == 3.75

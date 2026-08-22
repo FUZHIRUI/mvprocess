@@ -1,17 +1,25 @@
 from __future__ import annotations
 
 import logging
+import tempfile
 from pathlib import Path
 from threading import Event
 
 from PySide6.QtCore import QThread, Signal
 
+from .services.ark_metadata import MetadataError, extract_song_metadata
 from .services.converter import (
     ConversionCancelled,
     ConversionRequest,
     run_conversion,
 )
-from .services.cover import normalize_cover
+from .services.cover import CoverError, normalize_cover, resize_cover_square
+from .services.image_gen import (
+    ImageGenError,
+    download_image_with_retry,
+    generate_cover_prompt,
+    submit_image_generation,
+)
 from .services.probe import probe_video
 
 logger = logging.getLogger(__name__)
@@ -34,6 +42,79 @@ class ProbeWorker(QThread):
             self.failed.emit(str(exc))
 
 
+class MetadataWorker(QThread):
+    succeeded = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, api_key: str, model: str, filename: str) -> None:
+        super().__init__()
+        self.api_key = api_key
+        self.model = model
+        self.filename = filename
+
+    def run(self) -> None:
+        try:
+            meta = extract_song_metadata(self.api_key, self.model, self.filename)
+            self.succeeded.emit(meta)
+        except MetadataError as exc:
+            logger.warning("Metadata extraction failed: %s", exc)
+            self.failed.emit(str(exc))
+        except Exception as exc:  # noqa: BLE001 - errors are surfaced through the UI
+            logger.exception("Metadata extraction failed")
+            self.failed.emit(str(exc))
+
+
+class CoverGenerationWorker(QThread):
+    succeeded = Signal(str)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        text_model: str,
+        image_model: str,
+        title: str,
+        ffmpeg_path: Path,
+    ) -> None:
+        super().__init__()
+        self.api_key = api_key
+        self.text_model = text_model
+        self.image_model = image_model
+        self.title = title
+        self.ffmpeg_path = ffmpeg_path
+
+    def run(self) -> None:
+        downloaded: Path | None = None
+        try:
+            prompt = generate_cover_prompt(self.api_key, self.text_model, self.title)
+            logger.info("Generated cover prompt: %s", prompt)
+
+            url = submit_image_generation(self.api_key, self.image_model, prompt)
+            logger.info("Image generation submitted, waiting for url: %s", url)
+
+            data = download_image_with_retry(url)
+            with tempfile.NamedTemporaryFile(
+                prefix="video_mp3_ai_src_",
+                suffix=".png",
+                delete=False,
+            ) as tmp:
+                tmp.write(data)
+                downloaded = Path(tmp.name)
+
+            resized = resize_cover_square(self.ffmpeg_path, downloaded)
+            self.succeeded.emit(str(resized))
+        except (ImageGenError, CoverError) as exc:
+            logger.warning("Cover generation failed: %s", exc)
+            self.failed.emit(str(exc))
+        except Exception as exc:  # noqa: BLE001 - errors are surfaced through the UI
+            logger.exception("Cover generation failed")
+            self.failed.emit(str(exc))
+        finally:
+            if downloaded is not None:
+                downloaded.unlink(missing_ok=True)
+
+
 class ConversionWorker(QThread):
     progress_changed = Signal(int)
     succeeded = Signal(str)
@@ -50,6 +131,7 @@ class ConversionWorker(QThread):
         end_seconds: float,
         total_duration_seconds: float,
         cover_path: Path | None = None,
+        metadata: dict | None = None,
     ) -> None:
         super().__init__()
         self.ffmpeg_path = ffmpeg_path
@@ -59,6 +141,7 @@ class ConversionWorker(QThread):
         self.end_seconds = end_seconds
         self.total_duration_seconds = total_duration_seconds
         self.cover_path = cover_path
+        self.metadata = metadata
         self._cancel_event = Event()
 
     def cancel(self) -> None:
@@ -77,6 +160,7 @@ class ConversionWorker(QThread):
                 duration_seconds=self.end_seconds - self.start_seconds,
                 total_duration_seconds=self.total_duration_seconds,
                 cover_path=normalized_cover,
+                metadata=self.metadata,
             )
             run_conversion(
                 self.ffmpeg_path,

@@ -10,14 +10,27 @@ def format_timestamp(seconds: float) -> str:
 
 
 def parse_timestamp(value: str) -> float:
-    parts = value.strip().split(":")
-    if len(parts) != 3:
-        raise ValueError("时间格式必须是 HH:MM:SS.mmm")
+    """解析时间字符串，支持 SS.mmm / MM:SS.mmm / HH:MM:SS.mmm 三种精度，返回秒数。"""
+    text = value.strip()
+    if not text:
+        raise ValueError("时间不能为空")
 
-    hours = int(parts[0])
-    minutes = int(parts[1])
-    seconds = float(parts[2])
-    if hours < 0 or not 0 <= minutes < 60 or not 0 <= seconds < 60:
+    parts = text.split(":")
+    if len(parts) > 3:
+        raise ValueError("时间格式必须是 HH:MM:SS.mmm")
+    try:
+        values = [float(part) for part in parts]
+    except ValueError as exc:
+        raise ValueError("时间格式必须是 HH:MM:SS.mmm") from exc
+
+    # 从右往左依次是秒、分、时；缺省的补 0
+    while len(values) < 3:
+        values.insert(0, 0.0)
+    hours, minutes, seconds = values
+    if hours < 0:
+        raise ValueError("时间值超出范围")
+    # 单段格式（无冒号）按纯秒解析，秒数不受 0-59 限制
+    if len(parts) > 1 and (minutes >= 60 or seconds >= 60):
         raise ValueError("时间值超出范围")
 
     return hours * 3600 + minutes * 60 + seconds

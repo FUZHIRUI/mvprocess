@@ -35,6 +35,11 @@ class RangeTimeline(QWidget):
     def end_seconds(self) -> float:
         return self._end
 
+    @property
+    def is_scrubbing(self) -> bool:
+        """是否正在拖动播放头（拖动定位）。"""
+        return self._active_handle == "playhead"
+
     def set_duration(self, duration_seconds: float) -> None:
         self._duration = max(0.0, duration_seconds)
         self._position = 0.0
